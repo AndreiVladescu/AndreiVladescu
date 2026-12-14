@@ -1,3 +1,5 @@
+![Contributions](https://raw.githubusercontent.com/AndreiVladescu/AndreiVladescu/output/basalt-contributions.svg)
+
 ![Metrics](/github-metrics.svg)
 
 <picture>

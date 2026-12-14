@@ -1,4 +1,4 @@
-name: GitHub Snake Game
+name: Contributions (Basalt)
 
 on:
   # Schedule the workflow to run daily at midnight UTC
@@ -17,8 +17,14 @@ jobs:
     steps:
       # Step 1: Checkout the repository
       - name: Checkout Repository
-        uses: actions/checkout@v3
-      # Step 2: Generate the snake animations
+        uses: actions/checkout@v4
+      # Step 2: Render the Basalt-style contributions dashboard
+      - name: Generate Basalt contributions dashboard
+        run: python3 .github/scripts/basalt_calendar.py "${{ github.repository_owner }}" dist/basalt-contributions.svg
+        env:
+          # METRICS_TOKEN (if visible to this job) also counts private contributions
+          GITHUB_TOKEN: ${{ secrets.METRICS_TOKEN || secrets.GITHUB_TOKEN }}
+      # Step 3: Generate the snake animations
       - name: Generate GitHub Contributions Snake Animations
         uses: Platane/snk@v3
         with:
@@ -26,12 +32,12 @@ jobs:
           github_user_name: ${{ github.repository_owner }}
           # Define the output files and their configurations
           outputs: |
-            dist/github-snake.svg
-            dist/github-snake-dark.svg?palette=github-dark
+            dist/github-snake.svg?color_snake=#f07f3c&color_dots=#ebedf0,#f6c9a4,#f0a46a,#f07f3c,#b4561f
+            dist/github-snake-dark.svg?color_snake=#f07f3c&color_dots=#262626,#5e3219,#a8501e,#ec782c,#ffb25e&color_dot_border=#0c0c0c
             dist/ocean.gif?color_snake=orange&color_dots=#bfd6f6,#8dbdff,#64a1f4,#4b91f1,#3c7dd9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # Step 3: Deploy the generated files to the 'output' branch
+      # Step 4: Deploy the generated files to the 'output' branch
       - name: Deploy to Output Branch
         uses: peaceiris/actions-gh-pages@v3
         with:
@@ -39,4 +45,4 @@ jobs:
           publish_dir: ./dist
           publish_branch: output
           # Optionally, you can set a custom commit message
-          commit_message: "Update snake animation [skip ci]"
+          commit_message: "Update contributions graphics [skip ci]"

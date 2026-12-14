@@ -29,6 +29,29 @@ jobs:
           user: AndreiVladescu
 
           template: classic
+          # Basalt theme (near-black panel, orange accent, mono section labels)
+          extras_css: |
+            svg{color:#8b8b8b}
+            .items-wrapper{background:#0c0c0c;border-radius:10px;padding:6px 0 2px;color:#bdbab5}
+            h1,h2,h3{color:#ece9e4}
+            h1 svg,h2 svg,h3 svg{fill:#f07f3c}
+            h2{font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;font-weight:600;letter-spacing:1.2px;text-transform:uppercase;margin:14px 0 6px}
+            section>.field,.field{color:#bdbab5}
+            .field svg{fill:#5c5c5c}
+            .label{background:#f07f3c1f;color:#f07f3c;border:1px solid #f07f3c55}
+            .repository .name span:first-child{color:#f07f3c}
+            .repository .name span:last-child,.repository .description,.repository .infos{color:#8b8b8b}
+            .introduction{color:#bdbab5}
+            footer{color:#5c5c5c;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-style:normal}
+            .added{color:#f07f3c}
+            .followup.legend,.followup-title{color:#8b8b8b}
+            [fill="#ebedf0"],[fill="#d1d5da"]{fill:#262626}
+            [fill="#9be9a8"]{fill:#5e3219}
+            [fill="#40c463"]{fill:#a8501e}
+            [fill="#30a14e"]{fill:#ec782c}
+            [fill="#216e39"]{fill:#ffb25e}
+            .calendar .day{outline:none}
+
           base: header, activity, community, repositories, metadata
 
           # topics  
@@ -40,8 +63,8 @@ jobs:
           plugin_followup: yes
           plugin_introduction: yes
           plugin_introduction_title: yes
-          plugin_isocalendar: yes
-          plugin_isocalendar_duration: full-year
+          # replaced by the hex calendar in basalt-contributions.svg (snake.yml)
+          plugin_isocalendar: no
 
           # code
           plugin_languages: yes
