@@ -26,13 +26,23 @@ except ImportError:  # pragma: no cover
 QUERY = """
 query($login: String!) {
   user(login: $login) {
-    login name createdAt
+    id login name createdAt
     followers { totalCount }
     repositories(ownerAffiliations: OWNER, privacy: PUBLIC) { totalCount }
     contributionsCollection {
       totalCommitContributions totalPullRequestContributions
       totalIssueContributions totalPullRequestReviewContributions
       totalRepositoriesWithContributedCommits restrictedContributionsCount
+      startedAt
+      commitContributionsByRepository(maxRepositories: 100) {
+        repository { name owner { login } nameWithOwner isPrivate url }
+      }
+      pullRequestContributions(first: 100) {
+        nodes { occurredAt pullRequest { title url number repository { nameWithOwner isPrivate } } }
+      }
+      issueContributions(first: 100) {
+        nodes { occurredAt issue { title url number repository { nameWithOwner isPrivate } } }
+      }
       contributionCalendar {
         totalContributions
         weeks { contributionDays { date contributionCount contributionLevel weekday } }
@@ -65,19 +75,66 @@ W = 960
 PAD = 32
 
 
+HISTORY_QUERY = """
+query($owner: String!, $name: String!, $author: ID!, $since: GitTimestamp!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { target { ... on Commit {
+      history(first: 100, after: $cursor, since: $since, author: {id: $author}) {
+        pageInfo { hasNextPage endCursor }
+        nodes { abbreviatedOid messageHeadline authoredDate url additions deletions }
+      }
+    } } }
+  }
+}
+"""
+
+
 # ── Data ─────────────────────────────────────────────────────────────────────
-def fetch(login: str, token: str) -> dict:
+def gql(query: str, variables: dict, token: str) -> dict:
     req = urllib.request.Request(
         "https://api.github.com/graphql",
-        data=json.dumps({"query": QUERY, "variables": {"login": login}}).encode(),
+        data=json.dumps({"query": query, "variables": variables}).encode(),
         headers={"Authorization": f"bearer {token}", "Content-Type": "application/json",
                  "User-Agent": "basalt-calendar"},
     )
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=60) as r:
         body = json.load(r)
     if body.get("errors"):
         raise SystemExit(f"GraphQL error: {body['errors']}")
     return body
+
+
+def fetch(login: str, token: str) -> dict:
+    return gql(QUERY, {"login": login}, token)
+
+
+def fetch_commits(user: dict, token: str) -> list[dict]:
+    """Default-branch commits by the user in public repos over the calendar's window.
+
+    Private repositories are skipped even when the token can read them: the
+    activity log is published in a public README.
+    """
+    cc = user["contributionsCollection"]
+    since = cc["startedAt"]
+    out = []
+    for entry in cc["commitContributionsByRepository"]:
+        repo = entry["repository"]
+        if repo["isPrivate"]:
+            continue
+        cursor = None
+        while True:
+            body = gql(HISTORY_QUERY, {"owner": repo["owner"]["login"], "name": repo["name"],
+                                       "author": user["id"], "since": since, "cursor": cursor}, token)
+            ref = body["data"]["repository"]["defaultBranchRef"]
+            if not ref:
+                break
+            hist = ref["target"]["history"]
+            for n in hist["nodes"]:
+                out.append(dict(n, repo=repo["nameWithOwner"], short=repo["name"]))
+            if not hist["pageInfo"]["hasNextPage"]:
+                break
+            cursor = hist["pageInfo"]["endCursor"]
+    return out
 
 
 def stats(user: dict) -> dict:
@@ -136,7 +193,19 @@ def stats(user: dict) -> dict:
         last=last, today=days[-1],
         per_active=(sum(counts) / active) if active else 0.0,
         last30=sum(counts[-30:]), prev30=sum(counts[-60:-30]),
+        **year_to_date(weeks, days[-1]["d"].year),
     )
+
+
+def year_to_date(weeks: list, year: int) -> dict:
+    """Calendar-year totals. The rolling calendar always covers Jan 1 onwards."""
+    ytd = [d for w in weeks for d in w["contributionDays"] if d["d"].year == year]
+    weekly = [sum(d["contributionCount"] for d in w["contributionDays"] if d["d"].year == year)
+              for w in weeks if any(d["d"].year == year for d in w["contributionDays"])]
+    if len(weekly) < 2:  # first days of January: give the chart two points
+        weekly = [0] + weekly
+    return dict(year=year, ytd_total=sum(d["contributionCount"] for d in ytd),
+                ytd_active=sum(1 for d in ytd if d["contributionCount"]), ytd_weekly=weekly)
 
 
 # ── SVG helpers ──────────────────────────────────────────────────────────────
@@ -225,12 +294,12 @@ def render(s: dict, now: dt.datetime) -> str:
 
     # Row 1 ─ col A: big orange total + weekly area chart
     y0 = 84
-    add(label(col_a, y0, "Contributions", "last year"))
-    total_str = fmt(s["total"])
+    add(label(col_a, y0, "Contributions", f"in {s['year']}"))
+    total_str = fmt(s["ytd_total"])
     add(text(col_a - 4, y0 + 82, total_str, 84, ORANGE, MONO, weight=500, extra='letter-spacing="-2"'))
     add(text(col_a + len(total_str) * 48.4 + 6, y0 + 82, "contrib", 13, MUTED, MONO))
-    add(text(col_a, y0 + 108, f'{s["active"]} active days · {s["today"]["contributionCount"]} today', 11, MUTED, MONO))
-    add(area_chart(col_a, y0 + 140, 284, 96, s["weekly"]))
+    add(text(col_a, y0 + 108, f'{s["ytd_active"]} active days · {s["today"]["contributionCount"]} today', 11, MUTED, MONO))
+    add(area_chart(col_a, y0 + 140, 284, 96, s["ytd_weekly"]))
 
     # Row 1 ─ col B: white big number + daily trace
     add(label(col_b, y0, "Last 30 days"))
@@ -350,7 +419,7 @@ def render(s: dict, now: dt.datetime) -> str:
     y3 = y2 + 190
     add(f'<line x1="0" y1="{y3}" x2="{W}" y2="{y3}" stroke="{LINE}"/>')
     add(text(PAD, y3 + 22,
-             f'{now:%H:%M:%S}  github  live | updated {now:%Y-%m-%d} | joined {s["joined"]} | total {fmt(s["total"])}c',
+             f'{now:%H:%M:%S}  github  live | updated {now:%Y-%m-%d} | joined {s["joined"]} | {s["year"]} {fmt(s["ytd_total"])}c',
              10.5, MUTED, MONO))
     add(text(W - PAD - 18, y3 + 22,
              f'{fmt(s["commits"])} commits · {s["prs"]} PRs · {s["contributed_to"]} repos', 10.5, MUTED, MONO, "end"))
@@ -375,9 +444,106 @@ def render(s: dict, now: dt.datetime) -> str:
   </style>
 </defs>"""
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" '
-            f'role="img" aria-label="{escape(s["login"])} contributions: {s["total"]} in the last year">\n'
+            f'role="img" aria-label="{escape(s["login"])} contributions: {s["ytd_total"]} in {s["year"]}">\n'
             f'{defs}\n<rect width="{W}" height="{H}" rx="10" fill="{BG}"/>\n'
             + "\n".join(parts) + "\n</svg>\n")
+
+
+# ── README activity log ──────────────────────────────────────────────────────
+START, END = "<!-- basalt:activity:start -->", "<!-- basalt:activity:end -->"
+MAX_PER_DAY = 5
+
+
+def md(s: str) -> str:
+    """Escape text for inline Markdown/HTML inside the README."""
+    s = escape(s)
+    for ch in "\\`*_[]|<>#~":
+        s = s.replace(ch, "\\" + ch)
+    return s
+
+
+def heat(level: str) -> str:
+    n = list(LEVELS).index(level) if level in LEVELS else 0
+    return "🟧" * n + "⬛" * (4 - n)
+
+
+def activity_markdown(s: dict, commits: list[dict], user: dict, tz, months_back: int = 12) -> str:
+    login = s["login"]
+    # Bucket by the author's local date (the timezone the calendar is shown in).
+    by_day: dict[str, list] = {}
+    for c in commits:
+        when = dt.datetime.fromisoformat(c["authoredDate"].replace("Z", "+00:00")).astimezone(tz)
+        by_day.setdefault(when.date().isoformat(), []).append(("commit", when, c))
+    cc = user["contributionsCollection"]
+    for kind, key in (("pr", "pullRequestContributions"), ("issue", "issueContributions")):
+        for n in cc[key]["nodes"]:
+            item = n["pullRequest" if kind == "pr" else "issue"]
+            if item["repository"]["isPrivate"]:
+                continue
+            when = dt.datetime.fromisoformat(n["occurredAt"].replace("Z", "+00:00")).astimezone(tz)
+            by_day.setdefault(when.date().isoformat(), []).append((kind, when, item))
+
+    months: "OrderedDict[str, list]" = OrderedDict()
+    for d in reversed(s["days"]):
+        months.setdefault(d["d"].strftime("%Y-%m"), []).append(d)
+    lines = [START, "",
+             "<h3>ACTIVITY LOG</h3>",
+             "<sub>Click a month, then a day, to see its commits. "
+             "🟧 = how busy the day was. Private work only shows up as a count.</sub>", ""]
+    for mi, (key, days) in enumerate(list(months.items())[:months_back]):
+        total = sum(d["contributionCount"] for d in days)
+        active = [d for d in days if d["contributionCount"]]
+        month_name = days[0]["d"].strftime("%B %Y")
+        lines += [f"<details{' open' if mi == 0 else ''}>",
+                  f"<summary><b>{month_name}</b> · {total:,} contributions · {len(active)} active days</summary>", ""]
+        if not active:
+            lines += ["<sub>Nothing this month.</sub>", ""]
+        for d in active:
+            date = d["date"]
+            items = sorted(by_day.get(date, []), key=lambda t: t[1], reverse=True)
+            ncommits = sum(1 for t in items if t[0] == "commit")
+            label_ = d["d"].strftime("%a %d %b")
+            lines += ["<details>",
+                      f"<summary><code>{label_}</code> {heat(d['contributionLevel'])} "
+                      f"<b>{d['contributionCount']}</b> contribution{'s' if d['contributionCount'] != 1 else ''}</summary>", ""]
+            for kind, when, it in items[:MAX_PER_DAY]:
+                t = when.strftime("%H:%M")
+                if kind == "commit":
+                    delta = f" <sub>+{it['additions']} −{it['deletions']}</sub>"
+                    lines.append(f"- `{t}` [`{it['abbreviatedOid']}`]({it['url']}) **{md(it['short'])}** "
+                                 f"{md(it['messageHeadline'])}{delta}")
+                else:
+                    tag = "PR" if kind == "pr" else "Issue"
+                    lines.append(f"- `{t}` **{tag}** [{md(it['title'])}]({it['url']}) "
+                                 f"<sub>{md(it['repository']['nameWithOwner'])}#{it['number']}</sub>")
+            more = len(items) - MAX_PER_DAY
+            search = (f"https://github.com/search?type=commits&q=author%3A{login}"
+                      f"+author-date%3A{date}")
+            if more > 0:
+                lines.append(f"- [+{more} more on GitHub →]({search})")
+            hidden = d["contributionCount"] - len(items)
+            if hidden > 0:
+                lines.append(f"- <sub>{hidden} private or other contribution{'s' if hidden != 1 else ''} not listed</sub>")
+            if not items and hidden <= 0:
+                lines.append(f"- [See this day on GitHub →]({search})")
+            lines += ["", "</details>"]
+        lines += ["", "</details>", ""]
+    lines.append(END)
+    return "\n".join(lines)
+
+
+def update_readme(path: str, block: str) -> None:
+    with open(path) as f:
+        text_ = f.read()
+    if START in text_ and END in text_:
+        head, rest = text_.split(START, 1)
+        _, tail = rest.split(END, 1)
+        text_ = head + block + tail
+    else:
+        text_ = text_.rstrip("\n") + "\n\n" + block + "\n"
+    with open(path, "w") as f:
+        f.write(text_)
+    print(f"updated {path}")
 
 
 def main() -> None:
@@ -386,6 +552,7 @@ def main() -> None:
     ap.add_argument("output")
     ap.add_argument("--data", help="read GraphQL response from file instead of the API")
     ap.add_argument("--tz", default="Europe/Bucharest")
+    ap.add_argument("--readme", help="also rewrite the activity log section of this README")
     a = ap.parse_args()
     if a.data:
         with open(a.data) as f:
@@ -396,11 +563,19 @@ def main() -> None:
             raise SystemExit("GITHUB_TOKEN is not set")
         body = fetch(a.login, token)
     tz = ZoneInfo(a.tz) if ZoneInfo else dt.timezone.utc
-    svg = render(stats(body["data"]["user"]), dt.datetime.now(tz))
+    user = body["data"]["user"]
+    st = stats(user)
+    svg = render(st, dt.datetime.now(tz))
     os.makedirs(os.path.dirname(os.path.abspath(a.output)), exist_ok=True)
     with open(a.output, "w") as f:
         f.write(svg)
     print(f"wrote {a.output}")
+    if a.readme:
+        if a.data:
+            raise SystemExit("--readme needs live data (drop --data)")
+        commits = fetch_commits(user, token)
+        print(f"fetched {len(commits)} public commits")
+        update_readme(a.readme, activity_markdown(st, commits, user, tz))
 
 
 if __name__ == "__main__":

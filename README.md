@@ -1,5 +1,8 @@
 ![Contributions](https://raw.githubusercontent.com/AndreiVladescu/AndreiVladescu/output/basalt-contributions.svg)
 
+<!-- basalt:activity:start -->
+<!-- basalt:activity:end -->
+
 ![Metrics](/github-metrics.svg)
 
 <picture>
