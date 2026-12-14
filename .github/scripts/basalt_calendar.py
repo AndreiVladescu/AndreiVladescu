@@ -26,23 +26,13 @@ except ImportError:  # pragma: no cover
 QUERY = """
 query($login: String!) {
   user(login: $login) {
-    id login name createdAt
+    login name createdAt
     followers { totalCount }
     repositories(ownerAffiliations: OWNER, privacy: PUBLIC) { totalCount }
     contributionsCollection {
       totalCommitContributions totalPullRequestContributions
       totalIssueContributions totalPullRequestReviewContributions
       totalRepositoriesWithContributedCommits restrictedContributionsCount
-      startedAt
-      commitContributionsByRepository(maxRepositories: 100) {
-        repository { name owner { login } nameWithOwner isPrivate url }
-      }
-      pullRequestContributions(first: 100) {
-        nodes { occurredAt pullRequest { title url number repository { nameWithOwner isPrivate } } }
-      }
-      issueContributions(first: 100) {
-        nodes { occurredAt issue { title url number repository { nameWithOwner isPrivate } } }
-      }
       contributionCalendar {
         totalContributions
         weeks { contributionDays { date contributionCount contributionLevel weekday } }
@@ -75,20 +65,6 @@ W = 960
 PAD = 32
 
 
-HISTORY_QUERY = """
-query($owner: String!, $name: String!, $author: ID!, $since: GitTimestamp!, $cursor: String) {
-  repository(owner: $owner, name: $name) {
-    defaultBranchRef { target { ... on Commit {
-      history(first: 100, after: $cursor, since: $since, author: {id: $author}) {
-        pageInfo { hasNextPage endCursor }
-        nodes { abbreviatedOid messageHeadline authoredDate url additions deletions }
-      }
-    } } }
-  }
-}
-"""
-
-
 # ── Data ─────────────────────────────────────────────────────────────────────
 def gql(query: str, variables: dict, token: str) -> dict:
     req = urllib.request.Request(
@@ -107,34 +83,6 @@ def gql(query: str, variables: dict, token: str) -> dict:
 def fetch(login: str, token: str) -> dict:
     return gql(QUERY, {"login": login}, token)
 
-
-def fetch_commits(user: dict, token: str) -> list[dict]:
-    """Default-branch commits by the user in public repos over the calendar's window.
-
-    Private repositories are skipped even when the token can read them: the
-    activity log is published in a public README.
-    """
-    cc = user["contributionsCollection"]
-    since = cc["startedAt"]
-    out = []
-    for entry in cc["commitContributionsByRepository"]:
-        repo = entry["repository"]
-        if repo["isPrivate"]:
-            continue
-        cursor = None
-        while True:
-            body = gql(HISTORY_QUERY, {"owner": repo["owner"]["login"], "name": repo["name"],
-                                       "author": user["id"], "since": since, "cursor": cursor}, token)
-            ref = body["data"]["repository"]["defaultBranchRef"]
-            if not ref:
-                break
-            hist = ref["target"]["history"]
-            for n in hist["nodes"]:
-                out.append(dict(n, repo=repo["nameWithOwner"], short=repo["name"]))
-            if not hist["pageInfo"]["hasNextPage"]:
-                break
-            cursor = hist["pageInfo"]["endCursor"]
-    return out
 
 
 def stats(user: dict) -> dict:
@@ -449,110 +397,12 @@ def render(s: dict, now: dt.datetime) -> str:
             + "\n".join(parts) + "\n</svg>\n")
 
 
-# ── README activity log ──────────────────────────────────────────────────────
-START, END = "<!-- basalt:activity:start -->", "<!-- basalt:activity:end -->"
-MAX_PER_DAY = 5
-
-
-def md(s: str) -> str:
-    """Escape text for inline Markdown/HTML inside the README."""
-    s = escape(s)
-    for ch in "\\`*_[]|<>#~":
-        s = s.replace(ch, "\\" + ch)
-    return s
-
-
-def heat(level: str) -> str:
-    n = list(LEVELS).index(level) if level in LEVELS else 0
-    return "🟧" * n + "⬛" * (4 - n)
-
-
-def activity_markdown(s: dict, commits: list[dict], user: dict, tz, months_back: int = 12) -> str:
-    login = s["login"]
-    # Bucket by the author's local date (the timezone the calendar is shown in).
-    by_day: dict[str, list] = {}
-    for c in commits:
-        when = dt.datetime.fromisoformat(c["authoredDate"].replace("Z", "+00:00")).astimezone(tz)
-        by_day.setdefault(when.date().isoformat(), []).append(("commit", when, c))
-    cc = user["contributionsCollection"]
-    for kind, key in (("pr", "pullRequestContributions"), ("issue", "issueContributions")):
-        for n in cc[key]["nodes"]:
-            item = n["pullRequest" if kind == "pr" else "issue"]
-            if item["repository"]["isPrivate"]:
-                continue
-            when = dt.datetime.fromisoformat(n["occurredAt"].replace("Z", "+00:00")).astimezone(tz)
-            by_day.setdefault(when.date().isoformat(), []).append((kind, when, item))
-
-    months: "OrderedDict[str, list]" = OrderedDict()
-    for d in reversed(s["days"]):
-        months.setdefault(d["d"].strftime("%Y-%m"), []).append(d)
-    lines = [START, "",
-             "<h3>ACTIVITY LOG</h3>",
-             "<sub>Click a month, then a day, to see its commits. "
-             "🟧 = how busy the day was. Private work only shows up as a count.</sub>", ""]
-    for mi, (key, days) in enumerate(list(months.items())[:months_back]):
-        total = sum(d["contributionCount"] for d in days)
-        active = [d for d in days if d["contributionCount"]]
-        month_name = days[0]["d"].strftime("%B %Y")
-        lines += [f"<details{' open' if mi == 0 else ''}>",
-                  f"<summary><b>{month_name}</b> · {total:,} contributions · {len(active)} active days</summary>", ""]
-        if not active:
-            lines += ["<sub>Nothing this month.</sub>", ""]
-        for d in active:
-            date = d["date"]
-            items = sorted(by_day.get(date, []), key=lambda t: t[1], reverse=True)
-            ncommits = sum(1 for t in items if t[0] == "commit")
-            label_ = d["d"].strftime("%a %d %b")
-            lines += ["<details>",
-                      f"<summary><code>{label_}</code> {heat(d['contributionLevel'])} "
-                      f"<b>{d['contributionCount']}</b> contribution{'s' if d['contributionCount'] != 1 else ''}</summary>", ""]
-            for kind, when, it in items[:MAX_PER_DAY]:
-                t = when.strftime("%H:%M")
-                if kind == "commit":
-                    delta = f" <sub>+{it['additions']} −{it['deletions']}</sub>"
-                    lines.append(f"- `{t}` [`{it['abbreviatedOid']}`]({it['url']}) **{md(it['short'])}** "
-                                 f"{md(it['messageHeadline'])}{delta}")
-                else:
-                    tag = "PR" if kind == "pr" else "Issue"
-                    lines.append(f"- `{t}` **{tag}** [{md(it['title'])}]({it['url']}) "
-                                 f"<sub>{md(it['repository']['nameWithOwner'])}#{it['number']}</sub>")
-            more = len(items) - MAX_PER_DAY
-            search = (f"https://github.com/search?type=commits&q=author%3A{login}"
-                      f"+author-date%3A{date}")
-            if more > 0:
-                lines.append(f"- [+{more} more on GitHub →]({search})")
-            hidden = d["contributionCount"] - len(items)
-            if hidden > 0:
-                lines.append(f"- <sub>{hidden} private or other contribution{'s' if hidden != 1 else ''} not listed</sub>")
-            if not items and hidden <= 0:
-                lines.append(f"- [See this day on GitHub →]({search})")
-            lines += ["", "</details>"]
-        lines += ["", "</details>", ""]
-    lines.append(END)
-    return "\n".join(lines)
-
-
-def update_readme(path: str, block: str) -> None:
-    with open(path) as f:
-        text_ = f.read()
-    if START in text_ and END in text_:
-        head, rest = text_.split(START, 1)
-        _, tail = rest.split(END, 1)
-        text_ = head + block + tail
-    else:
-        text_ = text_.rstrip("\n") + "\n\n" + block + "\n"
-    with open(path, "w") as f:
-        f.write(text_)
-    print(f"updated {path}")
-
-
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("login")
     ap.add_argument("output")
     ap.add_argument("--data", help="read GraphQL response from file instead of the API")
     ap.add_argument("--tz", default="Europe/Bucharest")
-    ap.add_argument("--readme", help="also rewrite the activity log section of this README")
     a = ap.parse_args()
     if a.data:
         with open(a.data) as f:
@@ -570,12 +420,6 @@ def main() -> None:
     with open(a.output, "w") as f:
         f.write(svg)
     print(f"wrote {a.output}")
-    if a.readme:
-        if a.data:
-            raise SystemExit("--readme needs live data (drop --data)")
-        commits = fetch_commits(user, token)
-        print(f"fetched {len(commits)} public commits")
-        update_readme(a.readme, activity_markdown(st, commits, user, tz))
 
 
 if __name__ == "__main__":

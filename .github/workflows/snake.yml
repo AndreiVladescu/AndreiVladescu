@@ -21,26 +21,12 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
       # Step 2: Render the Basalt-style contributions dashboard
-      - name: Generate Basalt contributions dashboard and activity log
-        run: >-
-          python3 .github/scripts/basalt_calendar.py "${{ github.repository_owner }}"
-          dist/basalt-contributions.svg --readme README.md
+      - name: Generate Basalt contributions dashboard
+        run: python3 .github/scripts/basalt_calendar.py "${{ github.repository_owner }}" dist/basalt-contributions.svg
         env:
           # METRICS_TOKEN (if visible to this job) also counts private contributions
           GITHUB_TOKEN: ${{ secrets.METRICS_TOKEN || secrets.GITHUB_TOKEN }}
-      # Step 3: Commit the refreshed activity log (the metrics bot also pushes to main, so retry on races)
-      - name: Commit activity log
-        run: |
-          git diff --quiet README.md && exit 0
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Update activity log [skip ci]" README.md
-          for i in 1 2 3 4 5; do
-            git pull --rebase origin main && git push origin HEAD:main && exit 0
-            sleep $((i * 5))
-          done
-          exit 1
-      # Step 4: Generate the snake animations
+      # Step 3: Generate the snake animations
       - name: Generate GitHub Contributions Snake Animations
         uses: Platane/snk@v3
         with:
@@ -53,7 +39,7 @@ jobs:
             dist/ocean.gif?color_snake=orange&color_dots=#bfd6f6,#8dbdff,#64a1f4,#4b91f1,#3c7dd9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # Step 5: Deploy the generated files to the 'output' branch
+      # Step 4: Deploy the generated files to the 'output' branch
       - name: Deploy to Output Branch
         uses: peaceiris/actions-gh-pages@v3
         with:
