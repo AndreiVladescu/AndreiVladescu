@@ -403,6 +403,7 @@ def main() -> None:
     ap.add_argument("output")
     ap.add_argument("--data", help="read GraphQL response from file instead of the API")
     ap.add_argument("--tz", default="Europe/Bucharest")
+    ap.add_argument("--json", help="also write the daily counts as JSON (for the website's desklet)")
     a = ap.parse_args()
     if a.data:
         with open(a.data) as f:
@@ -420,6 +421,17 @@ def main() -> None:
     with open(a.output, "w") as f:
         f.write(svg)
     print(f"wrote {a.output}")
+    if a.json:
+        # Only what the SVG already shows: daily counts and the derived totals. No repository names.
+        out = dict(login=st["login"], generated=dt.datetime.now(tz).isoformat(timespec="minutes"),
+                   year=st["year"], ytd_total=st["ytd_total"], ytd_active=st["ytd_active"],
+                   total=st["total"], active=st["active"], longest=st["longest"], current=st["current"],
+                   best=dict(date=st["best"]["date"], count=st["best"]["contributionCount"]),
+                   months=st["months"], weekday=st["weekday"],
+                   days=[[d["date"], d["contributionCount"]] for d in st["days"]])
+        with open(a.json, "w") as f:
+            json.dump(out, f, separators=(",", ":"))
+        print(f"wrote {a.json}")
 
 
 if __name__ == "__main__":
